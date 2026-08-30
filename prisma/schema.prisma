@@ -1,0 +1,407 @@
+// Draft Prisma schema — Phase 1 deliverable.
+// Nền tảng quản lý request/task đa tenant (multi-tenant).
+// Xem docs/DATABASE_DESIGN.md để hiểu lý do thiết kế của từng entity/relationship.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Enums
+// ─────────────────────────────────────────────────────────────
+
+enum UserRole {
+  SUPER_ADMIN
+  COMPANY_ADMIN
+  DEPARTMENT_MEMBER
+  VIEWER
+}
+
+enum RequestStatus {
+  DRAFT
+  SUBMITTED
+  CANCELLED
+  CLOSED
+}
+
+enum ProcessingStatus {
+  NOT_RECEIVED
+  RECEIVED
+  IN_PROGRESS
+  WAITING_FOR_CLIENT
+  COMPLETED
+  CANCELLED_BY_HANDLER
+}
+
+enum StatusHistoryType {
+  REQUEST_STATUS
+  PROCESSING_STATUS
+}
+
+enum NotificationType {
+  REQUEST_SUBMITTED
+  REQUEST_ASSIGNED
+  REQUEST_REASSIGNED
+  STATUS_CHANGED
+  NEW_MESSAGE
+  MENTION
+  DEADLINE_UPCOMING
+  DEADLINE_OVERDUE
+}
+
+// ─────────────────────────────────────────────────────────────
+// Tenant root
+// ─────────────────────────────────────────────────────────────
+
+model Company {
+  id        String    @id @default(uuid()) @db.Uuid
+  name      String
+  slug      String    @unique
+  isActive  Boolean   @default(true) @map("is_active")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+
+  users         User[]
+  departments   Department[]
+  requests      Request[]
+  files         File[]
+  invitations   Invitation[]
+  activityLogs  ActivityLog[]
+  notifications Notification[]
+
+  @@map("companies")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Identity
+// ─────────────────────────────────────────────────────────────
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  // Chỉ null với SUPER_ADMIN — mọi vai trò khác đều gắn với một tenant.
+  companyId    String?   @map("company_id") @db.Uuid
+  email        String    @unique
+  passwordHash String    @map("password_hash")
+  fullName     String    @map("full_name")
+  role         UserRole
+  isActive     Boolean   @default(true) @map("is_active")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+  deletedAt    DateTime? @map("deleted_at")
+
+  company Company? @relation(fields: [companyId], references: [id])
+
+  departmentMemberships DepartmentMember[]
+  requestsCreated       Request[]              @relation("RequestRequester")
+  requestAssignments    RequestAssignment[]
+  statusChangesMade     RequestStatusHistory[]
+  messages              Message[]
+  messageMentions       MessageMention[]
+  filesUploaded         File[]
+  notifications         Notification[]
+  activityLogs          ActivityLog[]
+  timeEntries           TimeEntry[]
+  refreshTokens         RefreshToken[]
+  invitationsSent       Invitation[]           @relation("InvitationInviter")
+
+  @@index([companyId])
+  @@map("users")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Departments
+// ─────────────────────────────────────────────────────────────
+
+model Department {
+  id          String    @id @default(uuid()) @db.Uuid
+  companyId   String    @map("company_id") @db.Uuid
+  name        String
+  description String?
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+  deletedAt   DateTime? @map("deleted_at")
+
+  company     Company            @relation(fields: [companyId], references: [id])
+  members     DepartmentMember[]
+  requests    Request[]
+  invitations Invitation[]
+
+  @@index([companyId])
+  @@map("departments")
+}
+
+model DepartmentMember {
+  id           String   @id @default(uuid()) @db.Uuid
+  departmentId String   @map("department_id") @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  // Có được phép nhận/xử lý request gửi đến phòng ban hay không
+  // (khác với chỉ là thành viên để xem/theo dõi).
+  canReceive   Boolean  @default(true) @map("can_receive")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  department Department @relation(fields: [departmentId], references: [id])
+  user       User       @relation(fields: [userId], references: [id])
+
+  @@unique([departmentId, userId])
+  @@index([userId])
+  @@map("department_members")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Requests
+// ─────────────────────────────────────────────────────────────
+
+model Request {
+  id        String @id @default(uuid()) @db.Uuid
+  companyId String @map("company_id") @db.Uuid
+  // Denormalize song song với department để truy vấn theo tenant rẻ hơn;
+  // department vẫn giữ companyId riêng để đối chiếu chéo khi cần.
+  departmentId String @map("department_id") @db.Uuid
+  requesterId  String @map("requester_id") @db.Uuid
+
+  title       String
+  description String?
+
+  requestStatus    RequestStatus     @default(DRAFT) @map("request_status")
+  // Bắt buộc null khi requestStatus = DRAFT; set NOT_RECEIVED khi submit.
+  processingStatus ProcessingStatus? @map("processing_status")
+
+  deadline    DateTime?
+  receivedAt  DateTime? @map("received_at")
+  completedAt DateTime? @map("completed_at")
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+
+  company    Company    @relation(fields: [companyId], references: [id])
+  department Department @relation(fields: [departmentId], references: [id])
+  requester  User       @relation("RequestRequester", fields: [requesterId], references: [id])
+
+  assignments   RequestAssignment[]
+  statusHistory RequestStatusHistory[]
+  messages      Message[]
+  files         File[]
+  timeEntries   TimeEntry[]
+
+  @@index([companyId])
+  @@index([departmentId])
+  @@index([requesterId])
+  @@index([companyId, requestStatus])
+  @@index([companyId, processingStatus])
+  @@map("requests")
+}
+
+// Mỗi dòng ứng với một người tham gia request: chỉ được phép có tối đa
+// một dòng đang active với isMainAssignee = true (ép buộc ở tầng service —
+// xem phần "Việc cần làm tiếp" trong docs/DATABASE_DESIGN.md).
+model RequestAssignment {
+  id             String    @id @default(uuid()) @db.Uuid
+  requestId      String    @map("request_id") @db.Uuid
+  userId         String    @map("user_id") @db.Uuid
+  isMainAssignee Boolean   @default(false) @map("is_main_assignee")
+  assignedAt     DateTime  @default(now()) @map("assigned_at")
+  unassignedAt   DateTime? @map("unassigned_at")
+
+  request Request @relation(fields: [requestId], references: [id])
+  user    User    @relation(fields: [userId], references: [id])
+
+  @@unique([requestId, userId])
+  @@index([requestId])
+  @@index([userId])
+  @@map("request_assignments")
+}
+
+// Lịch sử bất biến cho cả hai chiều trạng thái (request_status và
+// processing_status), để không thể tái tạo sai lịch sử.
+model RequestStatusHistory {
+  id          String            @id @default(uuid()) @db.Uuid
+  requestId   String            @map("request_id") @db.Uuid
+  statusType  StatusHistoryType @map("status_type")
+  oldStatus   String?           @map("old_status")
+  newStatus   String            @map("new_status")
+  changedById String            @map("changed_by") @db.Uuid
+  note        String?
+  createdAt   DateTime          @default(now()) @map("created_at")
+
+  request   Request @relation(fields: [requestId], references: [id])
+  changedBy User    @relation(fields: [changedById], references: [id])
+
+  @@index([requestId])
+  @@map("request_status_history")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Conversation
+// ─────────────────────────────────────────────────────────────
+
+model Message {
+  id        String    @id @default(uuid()) @db.Uuid
+  requestId String    @map("request_id") @db.Uuid
+  senderId  String    @map("sender_id") @db.Uuid
+  content   String
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+  deletedAt DateTime? @map("deleted_at")
+
+  request  Request          @relation(fields: [requestId], references: [id])
+  sender   User             @relation(fields: [senderId], references: [id])
+  mentions MessageMention[]
+  files    File[]
+
+  @@index([requestId])
+  @@map("messages")
+}
+
+model MessageMention {
+  id              String   @id @default(uuid()) @db.Uuid
+  messageId       String   @map("message_id") @db.Uuid
+  mentionedUserId String   @map("mentioned_user_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  message       Message @relation(fields: [messageId], references: [id])
+  mentionedUser User    @relation(fields: [mentionedUserId], references: [id])
+
+  @@unique([messageId, mentionedUserId])
+  @@map("message_mentions")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Files
+// ─────────────────────────────────────────────────────────────
+
+model File {
+  id           String    @id @default(uuid()) @db.Uuid
+  companyId    String    @map("company_id") @db.Uuid
+  requestId    String?   @map("request_id") @db.Uuid
+  messageId    String?   @map("message_id") @db.Uuid
+  originalName String    @map("original_name")
+  storageKey   String    @map("storage_key")
+  mimeType     String    @map("mime_type")
+  size         Int
+  uploadedById String    @map("uploaded_by") @db.Uuid
+  createdAt    DateTime  @default(now()) @map("created_at")
+  deletedAt    DateTime? @map("deleted_at")
+
+  company    Company  @relation(fields: [companyId], references: [id])
+  request    Request? @relation(fields: [requestId], references: [id])
+  message    Message? @relation(fields: [messageId], references: [id])
+  uploadedBy User     @relation(fields: [uploadedById], references: [id])
+
+  @@index([companyId])
+  @@index([requestId])
+  @@index([messageId])
+  @@map("files")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Notifications & activity
+// ─────────────────────────────────────────────────────────────
+
+model Notification {
+  id        String           @id @default(uuid()) @db.Uuid
+  userId    String           @map("user_id") @db.Uuid
+  companyId String?          @map("company_id") @db.Uuid
+  type      NotificationType
+  // Payload riêng theo từng loại (requestId, messageId, actor, ...) — giữ
+  // bảng tổng quát khi có thêm loại notification mới.
+  data      Json
+  isRead    Boolean          @default(false) @map("is_read")
+  readAt    DateTime?        @map("read_at")
+  createdAt DateTime         @default(now()) @map("created_at")
+
+  user    User     @relation(fields: [userId], references: [id])
+  company Company? @relation(fields: [companyId], references: [id])
+
+  @@index([userId, isRead])
+  @@map("notifications")
+}
+
+// Append-only. Không có updatedAt/deletedAt — activity log không bao giờ
+// bị sửa hoặc xoá.
+model ActivityLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  companyId  String?  @map("company_id") @db.Uuid
+  actorId    String?  @map("actor_id") @db.Uuid
+  action     String
+  entityType String   @map("entity_type")
+  entityId   String?  @map("entity_id") @db.Uuid
+  metadata   Json?
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  company Company? @relation(fields: [companyId], references: [id])
+  actor   User?    @relation(fields: [actorId], references: [id])
+
+  @@index([companyId])
+  @@index([entityType, entityId])
+  @@map("activity_logs")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Calendar / time tracking
+// ─────────────────────────────────────────────────────────────
+
+model TimeEntry {
+  id              String    @id @default(uuid()) @db.Uuid
+  requestId       String    @map("request_id") @db.Uuid
+  userId          String    @map("user_id") @db.Uuid
+  startedAt       DateTime  @map("started_at")
+  endedAt         DateTime? @map("ended_at")
+  durationSeconds Int?      @map("duration_seconds")
+  createdAt       DateTime  @default(now()) @map("created_at")
+
+  request Request @relation(fields: [requestId], references: [id])
+  user    User    @relation(fields: [userId], references: [id])
+
+  @@index([requestId])
+  @@index([userId])
+  @@map("time_entries")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Auth support
+// ─────────────────────────────────────────────────────────────
+
+model RefreshToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  // Không bao giờ lưu token gốc — chỉ lưu hash, để rò rỉ DB không đồng
+  // nghĩa với rò rỉ phiên đăng nhập còn dùng được.
+  tokenHash String    @map("token_hash")
+  userAgent String?   @map("user_agent")
+  ip        String?
+  expiresAt DateTime  @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+model Invitation {
+  id           String    @id @default(uuid()) @db.Uuid
+  companyId    String    @map("company_id") @db.Uuid
+  email        String
+  role         UserRole
+  departmentId String?   @map("department_id") @db.Uuid
+  invitedById  String    @map("invited_by") @db.Uuid
+  tokenHash    String    @map("token_hash")
+  expiresAt    DateTime  @map("expires_at")
+  acceptedAt   DateTime? @map("accepted_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  company    Company     @relation(fields: [companyId], references: [id])
+  department Department? @relation(fields: [departmentId], references: [id])
+  invitedBy  User        @relation("InvitationInviter", fields: [invitedById], references: [id])
+
+  @@index([companyId])
+  @@map("invitations")
+}
