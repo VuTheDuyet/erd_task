@@ -63,6 +63,9 @@ model Company {
   name      String
   slug      String    @unique
   isActive  Boolean   @default(true) @map("is_active")
+  // Seat limit set only by SUPER_ADMIN; null = unlimited. Enforced in
+  // UsersService on every user creation, regardless of who creates it.
+  maxUsers  Int?      @map("max_users")
   createdAt DateTime  @default(now()) @map("created_at")
   updatedAt DateTime  @updatedAt @map("updated_at")
   deletedAt DateTime? @map("deleted_at")
@@ -91,6 +94,10 @@ model User {
   fullName     String    @map("full_name")
   role         UserRole
   isActive     Boolean   @default(true) @map("is_active")
+  // Bumped on password change / forced logout / disable. Compared against
+  // the JWT payload's tokenVersion on every request so issued access
+  // tokens can be invalidated before their own (short) expiry.
+  tokenVersion Int       @default(0) @map("token_version")
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
   deletedAt    DateTime? @map("deleted_at")
@@ -108,6 +115,7 @@ model User {
   activityLogs          ActivityLog[]
   timeEntries           TimeEntry[]
   refreshTokens         RefreshToken[]
+  passwordResetTokens   PasswordResetToken[]
   invitationsSent       Invitation[]           @relation("InvitationInviter")
 
   @@index([companyId])
@@ -384,6 +392,22 @@ model RefreshToken {
 
   @@index([userId])
   @@map("refresh_tokens")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  // Hash only, same rationale as RefreshToken — a DB leak must not yield a
+  // usable reset link.
+  tokenHash String    @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@map("password_reset_tokens")
 }
 
 model Invitation {
