@@ -1,4 +1,4 @@
-import { CanActivate, ExecutionContext, ForbiddenException, Injectable } from '@nestjs/common';
+import { CanActivate, ExecutionContext, Injectable, NotFoundException } from '@nestjs/common';
 import { UserRole } from '@erd-task/shared';
 import { AuthenticatedUser } from '../types/authenticated-user';
 
@@ -9,9 +9,10 @@ import { AuthenticatedUser } from '../types/authenticated-user';
 // instead by the Prisma tenant middleware (layer 2) and the explicit
 // service-layer check (layer 3) — see docs/AUTH_RBAC_TENANT_STRATEGY.md §4.
 //
-// A :companyId param that simply doesn't match the caller's own company is
-// a same-tenant-caller-wrong-target situation, not a cross-tenant ID guess,
-// so this rejects with 403 rather than 404 (§6).
+// A :companyId param that doesn't match the caller's own company is
+// cross-tenant access by definition — §6 is unconditional on this: it
+// rejects with 404, never 403, so a non-member can't use the response
+// code to confirm the company id exists.
 @Injectable()
 export class TenantGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
@@ -23,7 +24,7 @@ export class TenantGuard implements CanActivate {
     if (user.role === UserRole.SUPER_ADMIN) return true;
 
     if (user.companyId !== companyIdParam) {
-      throw new ForbiddenException('You do not have access to this company');
+      throw new NotFoundException({ code: 'COMPANY_NOT_FOUND', message: 'Company not found' });
     }
     return true;
   }
