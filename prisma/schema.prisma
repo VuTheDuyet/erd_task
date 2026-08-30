@@ -43,6 +43,13 @@ enum StatusHistoryType {
   PROCESSING_STATUS
 }
 
+enum RequestPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
 enum NotificationType {
   REQUEST_SUBMITTED
   REQUEST_ASSIGNED
@@ -175,6 +182,7 @@ model Request {
 
   title       String
   description String?
+  priority    RequestPriority @default(MEDIUM)
 
   requestStatus    RequestStatus     @default(DRAFT) @map("request_status")
   // Bắt buộc null khi requestStatus = DRAFT; set NOT_RECEIVED khi submit.

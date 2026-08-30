@@ -33,10 +33,10 @@ async function main() {
   });
 
   const department = await prisma.department.upsert({
-    where: { id: '00000000-0000-0000-0000-000000000001' },
+    where: { id: '10000000-0000-4000-8000-000000000001' },
     update: {},
     create: {
-      id: '00000000-0000-0000-0000-000000000001',
+      id: '10000000-0000-4000-8000-000000000001',
       companyId: company.id,
       name: 'IT Support',
       description: 'Handles internal IT requests',

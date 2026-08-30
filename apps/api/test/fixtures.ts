@@ -14,10 +14,12 @@ export interface Fixtures {
   companyA: { id: string; slug: string };
   companyB: { id: string; slug: string };
   departmentA: { id: string; companyId: string };
+  departmentA2: { id: string; companyId: string };
   departmentB: { id: string; companyId: string };
   superAdmin: FixtureUser;
   companyAAdmin: FixtureUser;
   companyAMember: FixtureUser;
+  companyAMember2: FixtureUser;
   companyAViewer: FixtureUser;
   companyBAdmin: FixtureUser;
 }
@@ -60,6 +62,12 @@ export async function seedFixtures(prisma: PrismaClient): Promise<Fixtures> {
   const departmentA = await prisma.department.create({
     data: { name: 'Dept A', companyId: companyA.id },
   });
+  // A second department in the SAME company — used to test that
+  // DEPARTMENT_MEMBER visibility/claim/reassign never leaks across
+  // departments even within one tenant.
+  const departmentA2 = await prisma.department.create({
+    data: { name: 'Dept A2', companyId: companyA.id },
+  });
   const departmentB = await prisma.department.create({
     data: { name: 'Dept B', companyId: companyB.id },
   });
@@ -91,6 +99,15 @@ export async function seedFixtures(prisma: PrismaClient): Promise<Fixtures> {
       companyId: companyA.id,
     },
   });
+  const companyAMember2 = await prisma.user.create({
+    data: {
+      email: 'member-a2@test.local',
+      passwordHash,
+      fullName: 'Company A Member 2',
+      role: UserRole.DEPARTMENT_MEMBER,
+      companyId: companyA.id,
+    },
+  });
   const companyAViewer = await prisma.user.create({
     data: {
       email: 'viewer-a@test.local',
@@ -111,17 +128,22 @@ export async function seedFixtures(prisma: PrismaClient): Promise<Fixtures> {
   });
 
   await prisma.departmentMember.create({
-    data: { departmentId: departmentA.id, userId: companyAMember.id },
+    data: { departmentId: departmentA.id, userId: companyAMember.id, canReceive: true },
+  });
+  await prisma.departmentMember.create({
+    data: { departmentId: departmentA.id, userId: companyAMember2.id, canReceive: true },
   });
 
   return {
     companyA: { id: companyA.id, slug: companyA.slug },
     companyB: { id: companyB.id, slug: companyB.slug },
     departmentA: { id: departmentA.id, companyId: companyA.id },
+    departmentA2: { id: departmentA2.id, companyId: companyA.id },
     departmentB: { id: departmentB.id, companyId: companyB.id },
     superAdmin,
     companyAAdmin,
     companyAMember,
+    companyAMember2,
     companyAViewer,
     companyBAdmin,
   };

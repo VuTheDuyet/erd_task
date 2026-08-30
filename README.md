@@ -7,8 +7,23 @@ Modular monolith: `apps/api` (NestJS + Prisma + PostgreSQL), `apps/web` (Next.js
 [docs/AUTH_RBAC_TENANT_STRATEGY.md](docs/AUTH_RBAC_TENANT_STRATEGY.md) for the auth/tenant-isolation
 design implemented in `apps/api/src/common`.
 
-**Status: Phase 2 — Foundation.** Auth, RBAC guards, tenant isolation, and Company/Department/User
-CRUD are implemented. Requests, messages, files, notifications, and calendar are Phase 3+.
+**Status: Phase 3 — Request Core.** Auth, RBAC guards, tenant isolation, Company/Department/User
+CRUD, and the full Request lifecycle (draft/submit/cancel/close, the two independent status
+machines, claim/reassign with a single active main assignee, and status history) are implemented.
+Messages, files, notifications, and calendar are Phase 4+.
+
+### Request lifecycle (Phase 3)
+
+`POST /requests` creates a `DRAFT`. `POST /requests/:id/submit` moves it to `SUBMITTED` and sets
+`processingStatus = NOT_RECEIVED`. A department member (or Company/Super Admin) claims it with
+`POST /requests/:id/claim`, which sets `processingStatus = RECEIVED` and creates the main
+`RequestAssignment`. From there `PATCH /requests/:id/processing-status` drives
+`RECEIVED → IN_PROGRESS ⇄ WAITING_FOR_CLIENT → COMPLETED` (or `CANCELLED_BY_HANDLER`), and
+`POST /requests/:id/reassign` hands the active assignment to another eligible member of the same
+department. `POST /requests/:id/close` is only allowed once processing has reached a terminal
+state. Every transition is validated against `apps/api/src/requests/request-transitions.ts` and
+recorded in `request_status_history`. See `docs/AUTH_RBAC_TENANT_STRATEGY.md` and the RBAC table in
+the Phase 3 plan for exactly who can call what.
 
 ## Requirements
 
