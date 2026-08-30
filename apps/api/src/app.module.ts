@@ -18,6 +18,9 @@ import { CompaniesModule } from './companies/companies.module';
 import { DepartmentsModule } from './departments/departments.module';
 import { UsersModule } from './users/users.module';
 import { RequestsModule } from './requests/requests.module';
+import { StorageModule } from './files/storage/storage.module';
+import { FilesModule } from './files/files.module';
+import { MessagesModule } from './messages/messages.module';
 
 @Module({
   imports: [
@@ -45,6 +48,9 @@ import { RequestsModule } from './requests/requests.module';
     DepartmentsModule,
     UsersModule,
     RequestsModule,
+    StorageModule,
+    FilesModule,
+    MessagesModule,
   ],
   providers: [
     { provide: APP_PIPE, useValue: new ValidationPipe({ whitelist: true, transform: true }) },

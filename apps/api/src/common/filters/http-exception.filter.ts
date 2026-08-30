@@ -1,5 +1,6 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import { Response } from 'express';
+import { MulterError } from 'multer';
 
 // Normalizes every thrown error into { success: false, error: { code, message } }
 // per §19. A handler can attach a stable `code` by throwing
@@ -16,7 +17,14 @@ export class HttpExceptionFilter implements ExceptionFilter {
     let code = 'INTERNAL_ERROR';
     let message = 'Internal server error';
 
-    if (exception instanceof HttpException) {
+    if (exception instanceof MulterError && exception.code === 'LIMIT_FILE_SIZE') {
+      // Multer throws this outside the normal HttpException flow — the
+      // interceptor rejects the upload before any controller/service code
+      // runs, so this is the only place to translate it to §19's shape.
+      status = HttpStatus.PAYLOAD_TOO_LARGE;
+      code = 'FILE_TOO_LARGE';
+      message = 'File exceeds the maximum allowed size';
+    } else if (exception instanceof HttpException) {
       status = exception.getStatus();
       code = defaultCodeForStatus(status);
       message = exception.message;
@@ -52,6 +60,10 @@ function defaultCodeForStatus(status: number): string {
       return 'UNPROCESSABLE_ENTITY';
     case HttpStatus.TOO_MANY_REQUESTS:
       return 'TOO_MANY_REQUESTS';
+    case HttpStatus.PAYLOAD_TOO_LARGE:
+      return 'FILE_TOO_LARGE';
+    case HttpStatus.UNSUPPORTED_MEDIA_TYPE:
+      return 'UNSUPPORTED_FILE_TYPE';
     default:
       return 'ERROR';
   }

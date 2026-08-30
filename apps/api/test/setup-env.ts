@@ -15,3 +15,11 @@ if (!testDatabaseUrl) {
 }
 process.env.DATABASE_URL = testDatabaseUrl;
 process.env.NODE_ENV = 'test';
+
+// Keep the e2e suite's file writes out of the real dev storage folder
+// (apps/api/storage) — resolved the same way (relative to apps/api root,
+// not cwd) by LocalDiskStorageService.
+process.env.STORAGE_DRIVER = 'local';
+process.env.STORAGE_LOCAL_DIR = 'storage-test';
+// Small on purpose so the 413 test case doesn't need a slow multi-MB upload.
+process.env.STORAGE_MAX_FILE_SIZE = '2000';

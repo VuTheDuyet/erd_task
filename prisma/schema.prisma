@@ -50,6 +50,12 @@ enum RequestPriority {
   URGENT
 }
 
+enum MessageType {
+  TEXT
+  FILE
+  SYSTEM
+}
+
 enum NotificationType {
   REQUEST_SUBMITTED
   REQUEST_ASSIGNED
@@ -258,20 +264,29 @@ model RequestStatusHistory {
 // ─────────────────────────────────────────────────────────────
 
 model Message {
-  id        String    @id @default(uuid()) @db.Uuid
-  requestId String    @map("request_id") @db.Uuid
-  senderId  String    @map("sender_id") @db.Uuid
-  content   String
-  createdAt DateTime  @default(now()) @map("created_at")
-  updatedAt DateTime  @updatedAt @map("updated_at")
-  deletedAt DateTime? @map("deleted_at")
+  id        String      @id @default(uuid()) @db.Uuid
+  requestId String      @map("request_id") @db.Uuid
+  senderId  String      @map("sender_id") @db.Uuid
+  // Nullable: a FILE-type message can carry attachments with no text body.
+  content   String?
+  type      MessageType @default(TEXT)
+  // Reply/thread pointer — must reference another message in the same
+  // request (enforced in MessagesService, not the DB).
+  parentId  String?     @map("parent_id") @db.Uuid
+  createdAt DateTime    @default(now()) @map("created_at")
+  updatedAt DateTime    @updatedAt @map("updated_at")
+  deletedAt DateTime?   @map("deleted_at")
 
   request  Request          @relation(fields: [requestId], references: [id])
   sender   User             @relation(fields: [senderId], references: [id])
+  parent   Message?         @relation("MessageThread", fields: [parentId], references: [id])
+  replies  Message[]        @relation("MessageThread")
   mentions MessageMention[]
   files    File[]
 
   @@index([requestId])
+  @@index([senderId])
+  @@index([parentId])
   @@map("messages")
 }
 
