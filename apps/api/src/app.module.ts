@@ -21,6 +21,11 @@ import { RequestsModule } from './requests/requests.module';
 import { StorageModule } from './files/storage/storage.module';
 import { FilesModule } from './files/files.module';
 import { MessagesModule } from './messages/messages.module';
+import { QueueModule } from './queue/queue.module';
+import { EmailModule } from './email/email.module';
+import { NotificationsModule } from './notifications/notifications.module';
+import { ActivityLogsModule } from './activity-logs/activity-logs.module';
+import { ActivityLogInterceptor } from './common/interceptors/activity-log.interceptor';
 
 @Module({
   imports: [
@@ -51,11 +56,19 @@ import { MessagesModule } from './messages/messages.module';
     StorageModule,
     FilesModule,
     MessagesModule,
+    QueueModule,
+    EmailModule,
+    NotificationsModule,
+    ActivityLogsModule,
   ],
   providers: [
     { provide: APP_PIPE, useValue: new ValidationPipe({ whitelist: true, transform: true }) },
     { provide: APP_FILTER, useClass: HttpExceptionFilter },
     { provide: APP_INTERCEPTOR, useClass: ResponseInterceptor },
+    // tap()-only — never touches the response value/shape (see
+    // activity-log.interceptor.ts). Order relative to ResponseInterceptor
+    // doesn't matter for that reason.
+    { provide: APP_INTERCEPTOR, useClass: ActivityLogInterceptor },
     // The e2e suite calls /auth/login far more than 5x/min across its
     // cases; rate limiting is a real production concern but not what
     // Phase 2's tenant-isolation/authz tests are exercising, so it's

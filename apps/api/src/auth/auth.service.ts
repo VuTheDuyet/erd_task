@@ -7,6 +7,7 @@ import { PrismaService } from '../common/prisma/prisma.service';
 import { AccessTokenPayload } from '../common/types/jwt-payload';
 import { parseDurationToMs } from '../common/utils/duration.util';
 import { generateOpaqueToken, hashOpaqueToken } from '../common/utils/opaque-token.util';
+import { ActivityLogsService } from '../activity-logs/activity-logs.service';
 import { LoginDto } from './dto/login.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
@@ -20,9 +21,13 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
+    private readonly activityLogsService: ActivityLogsService,
   ) {}
 
-  async login(dto: LoginDto) {
+  // Explicit call, not the global ActivityLogInterceptor: /auth/login is
+  // @Public(), so req.user isn't set yet when that interceptor runs — see
+  // the Phase 5 plan.
+  async login(dto: LoginDto, context: { ip?: string; userAgent?: string | null }) {
     const user = await this.prisma.user.findFirst({
       where: { email: dto.email, deletedAt: null },
     });
@@ -31,6 +36,15 @@ export class AuthService {
     if (!user || !user.isActive || !(await argon2.verify(user.passwordHash, dto.password))) {
       throw new UnauthorizedException('Invalid email or password');
     }
+    await this.activityLogsService.record({
+      companyId: user.companyId,
+      actorId: user.id,
+      action: 'LOGIN',
+      entityType: 'AUTH_SESSION',
+      entityId: null,
+      ip: context.ip ?? null,
+      userAgent: context.userAgent ?? null,
+    });
     return this.issueTokenPair(user);
   }
 

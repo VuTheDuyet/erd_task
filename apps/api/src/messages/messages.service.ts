@@ -7,13 +7,14 @@ import {
   UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { MessageType, Prisma } from '@prisma/client';
+import { MessageType, NotificationType, Prisma } from '@prisma/client';
 import { UserRole } from '@erd-task/shared';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { buildPaginationMeta } from '../common/dto/pagination-query.dto';
 import { AuthenticatedUser } from '../common/types/authenticated-user';
 import { RequestsService } from '../requests/requests.service';
 import { canParticipateInRequest } from '../requests/request-participation.util';
+import { NotificationsService } from '../notifications/notifications.service';
 import { IStorageService, STORAGE_SERVICE } from '../files/storage/storage.interface';
 import { buildStorageKey } from '../files/storage/storage-key.util';
 import { isAllowedMimeType, parseAllowedMimeTypes } from '../files/storage/mime-whitelist.util';
@@ -33,6 +34,7 @@ export class MessagesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly requestsService: RequestsService,
+    private readonly notificationsService: NotificationsService,
     private readonly config: ConfigService,
     @Inject(STORAGE_SERVICE) private readonly storage: IStorageService,
   ) {}
@@ -63,6 +65,23 @@ export class MessagesService {
         code: 'EMPTY_MESSAGE',
         message: 'A message needs content, at least one file, or both',
       });
+    }
+
+    const mentionedUserIds = [...new Set(dto.mentionedUserIds ?? [])].filter((id) => id !== actor.id);
+    if (mentionedUserIds.length > 0) {
+      // Every mentioned id must resolve to a real user in the same
+      // tenant — never trust ids blindly, same anti-IDOR posture as
+      // everywhere else.
+      const validUsers = await this.prisma.user.findMany({
+        where: { id: { in: mentionedUserIds }, companyId: request.companyId, deletedAt: null },
+        select: { id: true },
+      });
+      if (validUsers.length !== mentionedUserIds.length) {
+        throw new NotFoundException({
+          code: 'MENTIONED_USER_NOT_FOUND',
+          message: 'One or more mentioned users were not found in this company',
+        });
+      }
     }
 
     const allowed = parseAllowedMimeTypes(
@@ -113,10 +132,18 @@ export class MessagesService {
           },
         });
       }
+      for (const mentionedUserId of mentionedUserIds) {
+        await tx.messageMention.create({
+          data: { messageId: created.id, mentionedUserId },
+        });
+      }
       return created;
     });
 
-    return this.findOne(actor, requestId, message.id);
+    const result = await this.findOne(actor, requestId, message.id);
+    await this.notifyNewMessage(request, actor, result.content ?? '(file attachment)');
+    await this.notifyMentions(request, actor, mentionedUserIds, result.content ?? '');
+    return result;
   }
 
   async findAll(actor: AuthenticatedUser, requestId: string, query: MessageFilterDto) {
@@ -172,5 +199,48 @@ export class MessagesService {
 
     await this.prisma.message.update({ where: { id: messageId }, data: { deletedAt: new Date() } });
     return { deleted: true };
+  }
+
+  private async notifyNewMessage(
+    request: Awaited<ReturnType<RequestsService['findOne']>>,
+    actor: AuthenticatedUser,
+    contentPreview: string,
+  ) {
+    const assigneeId = request.assignments[0]?.userId;
+    await this.notificationsService.notifyMany([request.requesterId, assigneeId], actor.id, {
+      companyId: request.companyId,
+      type: NotificationType.NEW_MESSAGE,
+      title: 'New message',
+      content: `${actor.email} wrote on "${request.title}"`,
+      data: { requestId: request.id },
+      emailData: {
+        senderName: actor.email,
+        requestTitle: request.title,
+        requestId: request.id,
+        contentPreview: contentPreview.slice(0, 200),
+      },
+    });
+  }
+
+  private async notifyMentions(
+    request: Awaited<ReturnType<RequestsService['findOne']>>,
+    actor: AuthenticatedUser,
+    mentionedUserIds: string[],
+    contentPreview: string,
+  ) {
+    if (mentionedUserIds.length === 0) return;
+    await this.notificationsService.notifyMany(mentionedUserIds, actor.id, {
+      companyId: request.companyId,
+      type: NotificationType.MENTION,
+      title: 'You were mentioned',
+      content: `${actor.email} mentioned you on "${request.title}"`,
+      data: { requestId: request.id },
+      emailData: {
+        senderName: actor.email,
+        requestTitle: request.title,
+        requestId: request.id,
+        contentPreview: contentPreview.slice(0, 200),
+      },
+    });
   }
 }

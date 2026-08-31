@@ -65,6 +65,7 @@ enum NotificationType {
   MENTION
   DEADLINE_UPCOMING
   DEADLINE_OVERDUE
+  REMINDER
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -340,12 +341,19 @@ model Notification {
   userId    String           @map("user_id") @db.Uuid
   companyId String?          @map("company_id") @db.Uuid
   type      NotificationType
+  title     String
+  content   String
   // Payload riêng theo từng loại (requestId, messageId, actor, ...) — giữ
   // bảng tổng quát khi có thêm loại notification mới.
   data      Json
   isRead    Boolean          @default(false) @map("is_read")
   readAt    DateTime?        @map("read_at")
+  // Đặt bởi notification-queue processor sau khi email thật sự được gửi —
+  // tách biệt với "đã tạo (in-app)" ở createdAt.
+  deliveredAt DateTime?      @map("delivered_at")
+  sentAt      DateTime?      @map("sent_at")
   createdAt DateTime         @default(now()) @map("created_at")
+  updatedAt DateTime         @updatedAt @map("updated_at")
 
   user    User     @relation(fields: [userId], references: [id])
   company Company? @relation(fields: [companyId], references: [id])
@@ -364,13 +372,17 @@ model ActivityLog {
   entityType String   @map("entity_type")
   entityId   String?  @map("entity_id") @db.Uuid
   metadata   Json?
+  ip         String?
+  userAgent  String?  @map("user_agent")
   createdAt  DateTime @default(now()) @map("created_at")
 
   company Company? @relation(fields: [companyId], references: [id])
   actor   User?    @relation(fields: [actorId], references: [id])
 
   @@index([companyId])
+  @@index([actorId])
   @@index([entityType, entityId])
+  @@index([createdAt])
   @@map("activity_logs")
 }
 

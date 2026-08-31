@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
+import { InlineQueueService } from '../src/queue/inline-queue.service';
 import { FIXTURE_PASSWORD, Fixtures, resetDatabase, seedFixtures } from './fixtures';
 
 // Covers the mandatory Phase 2 test list from the master prompt §22 /
@@ -15,6 +16,7 @@ import { FIXTURE_PASSWORD, Fixtures, resetDatabase, seedFixtures } from './fixtu
 describe('Phase 2 — Foundation (e2e)', () => {
   let app: INestApplication;
   let prisma: PrismaClient;
+  let queue: InlineQueueService;
   let fx: Fixtures;
 
   async function login(email: string) {
@@ -29,14 +31,21 @@ describe('Phase 2 — Foundation (e2e)', () => {
     app = moduleRef.createNestApplication();
     await app.init();
     prisma = new PrismaClient();
+    queue = app.get(InlineQueueService);
   });
 
   afterAll(async () => {
+    await queue.waitForIdle();
     await prisma.$disconnect();
     await app.close();
   });
 
   beforeEach(async () => {
+    // Drains any fire-and-forget jobs (activity log, notifications) still
+    // in flight from the previous test before wiping the DB out from
+    // under them — otherwise a job can hit a foreign key that
+    // resetDatabase() just deleted.
+    await queue.waitForIdle();
     await resetDatabase(prisma);
     fx = await seedFixtures(prisma);
   });

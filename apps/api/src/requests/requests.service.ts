@@ -1,9 +1,17 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { Prisma, ProcessingStatus, Request as RequestModel, RequestStatus, StatusHistoryType } from '@prisma/client';
+import {
+  NotificationType,
+  Prisma,
+  ProcessingStatus,
+  Request as RequestModel,
+  RequestStatus,
+  StatusHistoryType,
+} from '@prisma/client';
 import { UserRole } from '@erd-task/shared';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { buildPaginationMeta } from '../common/dto/pagination-query.dto';
 import { AuthenticatedUser } from '../common/types/authenticated-user';
+import { NotificationsService } from '../notifications/notifications.service';
 import {
   assertValidProcessingStatusTransition,
   assertValidRequestStatusTransition,
@@ -25,6 +33,8 @@ const REQUEST_INCLUDE = {
   },
 } satisfies Prisma.RequestInclude;
 
+type RequestWithIncludes = Prisma.RequestGetPayload<{ include: typeof REQUEST_INCLUDE }>;
+
 const DELETABLE_STATUSES: RequestStatus[] = [
   RequestStatus.DRAFT,
   RequestStatus.CANCELLED,
@@ -33,7 +43,10 @@ const DELETABLE_STATUSES: RequestStatus[] = [
 
 @Injectable()
 export class RequestsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly notificationsService: NotificationsService,
+  ) {}
 
   async create(actor: AuthenticatedUser, dto: CreateRequestDto) {
     // Tenant scoping for this lookup comes from the Prisma middleware (a
@@ -163,7 +176,9 @@ export class RequestsService {
       this.recordHistory(id, StatusHistoryType.REQUEST_STATUS, request.requestStatus, RequestStatus.SUBMITTED, actor.id, dto.note),
       this.recordHistory(id, StatusHistoryType.PROCESSING_STATUS, null, ProcessingStatus.NOT_RECEIVED, actor.id, 'Set automatically on submit'),
     ]);
-    return this.findOne(actor, id);
+    const updated = await this.findOne(actor, id);
+    await this.notifySubmitted(updated, actor);
+    return updated;
   }
 
   async cancel(actor: AuthenticatedUser, id: string, dto: RequestActionDto) {
@@ -182,7 +197,9 @@ export class RequestsService {
       this.prisma.request.update({ where: { id }, data: { requestStatus: RequestStatus.CANCELLED } }),
       this.recordHistory(id, StatusHistoryType.REQUEST_STATUS, request.requestStatus, RequestStatus.CANCELLED, actor.id, dto.note),
     ]);
-    return this.findOne(actor, id);
+    const updated = await this.findOne(actor, id);
+    await this.notifyStatusChanged(updated, actor, request.requestStatus, RequestStatus.CANCELLED);
+    return updated;
   }
 
   async close(actor: AuthenticatedUser, id: string, dto: RequestActionDto) {
@@ -201,7 +218,9 @@ export class RequestsService {
       this.prisma.request.update({ where: { id }, data: { requestStatus: RequestStatus.CLOSED } }),
       this.recordHistory(id, StatusHistoryType.REQUEST_STATUS, request.requestStatus, RequestStatus.CLOSED, actor.id, dto.note),
     ]);
-    return this.findOne(actor, id);
+    const updated = await this.findOne(actor, id);
+    await this.notifyStatusChanged(updated, actor, request.requestStatus, RequestStatus.CLOSED);
+    return updated;
   }
 
   // "Nhận nhiệm vụ" — the one processing-status change that both creates
@@ -229,7 +248,16 @@ export class RequestsService {
       }),
       this.recordHistory(id, StatusHistoryType.PROCESSING_STATUS, request.processingStatus, ProcessingStatus.RECEIVED, actor.id, 'Claimed'),
     ]);
-    return this.findOne(actor, id);
+    const updated = await this.findOne(actor, id);
+    await this.notificationsService.notifyMany([updated.requesterId], actor.id, {
+      companyId: updated.companyId,
+      type: NotificationType.REQUEST_ASSIGNED,
+      title: 'Your request has been received',
+      content: `${actor.email} is now handling "${updated.title}"`,
+      data: { requestId: updated.id },
+      emailData: { assigneeName: actor.email, requestTitle: updated.title, requestId: updated.id },
+    });
+    return updated;
   }
 
   async changeProcessingStatus(actor: AuthenticatedUser, id: string, dto: ChangeProcessingStatusDto) {
@@ -254,7 +282,9 @@ export class RequestsService {
       }),
       this.recordHistory(id, StatusHistoryType.PROCESSING_STATUS, request.processingStatus, dto.status, actor.id, dto.note),
     ]);
-    return this.findOne(actor, id);
+    const updated = await this.findOne(actor, id);
+    await this.notifyStatusChanged(updated, actor, request.processingStatus, dto.status);
+    return updated;
   }
 
   async reassign(actor: AuthenticatedUser, id: string, dto: ReassignRequestDto) {
@@ -290,7 +320,62 @@ export class RequestsService {
         data: { requestId: id, userId: dto.userId, isMainAssignee: true },
       }),
     ]);
-    return this.findOne(actor, id);
+    const updated = await this.findOne(actor, id);
+    await this.notificationsService.notifyMany([dto.userId], actor.id, {
+      companyId: updated.companyId,
+      type: NotificationType.REQUEST_REASSIGNED,
+      title: 'A request has been reassigned to you',
+      content: `"${updated.title}" is now assigned to you`,
+      data: { requestId: updated.id },
+      emailData: { assigneeName: 'you', requestTitle: updated.title, requestId: updated.id },
+    });
+    return updated;
+  }
+
+  // Notifies the requester + current active assignee, excluding whoever
+  // just performed the action — covers both request_status transitions
+  // (cancel/close) and processing_status transitions, since both are
+  // "status changed" from the master spec's point of view (§12).
+  private async notifyStatusChanged(
+    request: RequestWithIncludes,
+    actor: AuthenticatedUser,
+    oldStatus: string | null,
+    newStatus: string,
+  ) {
+    const from = oldStatus ?? 'DRAFT';
+    const assigneeId = request.assignments[0]?.userId;
+    await this.notificationsService.notifyMany([request.requesterId, assigneeId], actor.id, {
+      companyId: request.companyId,
+      type: NotificationType.STATUS_CHANGED,
+      title: 'Request status changed',
+      content: `"${request.title}" moved from ${from} to ${newStatus}`,
+      data: { requestId: request.id, oldStatus: from, newStatus },
+      emailData: { requestTitle: request.title, requestId: request.id, oldStatus: from, newStatus },
+    });
+  }
+
+  private async notifySubmitted(request: RequestWithIncludes, actor: AuthenticatedUser) {
+    const admins = await this.prisma.user.findMany({
+      where: { companyId: request.companyId, role: UserRole.COMPANY_ADMIN, isActive: true, deletedAt: null },
+      select: { id: true },
+    });
+    await this.notificationsService.notifyMany(
+      admins.map((a) => a.id),
+      actor.id,
+      {
+        companyId: request.companyId,
+        type: NotificationType.REQUEST_SUBMITTED,
+        title: 'New request submitted',
+        content: `${request.requester.fullName} submitted "${request.title}" to ${request.department.name}`,
+        data: { requestId: request.id },
+        emailData: {
+          requesterName: request.requester.fullName,
+          departmentName: request.department.name,
+          requestTitle: request.title,
+          requestId: request.id,
+        },
+      },
+    );
   }
 
   private recordHistory(

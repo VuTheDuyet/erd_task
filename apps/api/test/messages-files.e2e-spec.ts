@@ -5,6 +5,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
+import { InlineQueueService } from '../src/queue/inline-queue.service';
 import { FIXTURE_PASSWORD, Fixtures, resetDatabase, seedFixtures } from './fixtures';
 
 // A file bigger than STORAGE_MAX_FILE_SIZE (set to 2000 bytes for the
@@ -15,6 +16,7 @@ const OVERSIZED_BUFFER = Buffer.alloc(3000, 'x');
 describe('Phase 4 — Messaging & File Management (e2e)', () => {
   let app: INestApplication;
   let prisma: PrismaClient;
+  let queue: InlineQueueService;
   let fx: Fixtures;
 
   async function tokenFor(email: string) {
@@ -42,15 +44,18 @@ describe('Phase 4 — Messaging & File Management (e2e)', () => {
     app = moduleRef.createNestApplication();
     await app.init();
     prisma = new PrismaClient();
+    queue = app.get(InlineQueueService);
   });
 
   afterAll(async () => {
+    await queue.waitForIdle();
     await prisma.$disconnect();
     await app.close();
     rmSync(join(__dirname, '..', 'storage-test'), { recursive: true, force: true });
   });
 
   beforeEach(async () => {
+    await queue.waitForIdle();
     await resetDatabase(prisma);
     fx = await seedFixtures(prisma);
   });

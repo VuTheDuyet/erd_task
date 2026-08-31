@@ -3,6 +3,7 @@ import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
+import { InlineQueueService } from '../src/queue/inline-queue.service';
 import { FIXTURE_PASSWORD, Fixtures, resetDatabase, seedFixtures } from './fixtures';
 
 // Phase 3 — Request Core. Covers the mandatory test categories from the
@@ -11,6 +12,7 @@ import { FIXTURE_PASSWORD, Fixtures, resetDatabase, seedFixtures } from './fixtu
 describe('Phase 3 — Request Core (e2e)', () => {
   let app: INestApplication;
   let prisma: PrismaClient;
+  let queue: InlineQueueService;
   let fx: Fixtures;
 
   async function login(email: string) {
@@ -38,14 +40,17 @@ describe('Phase 3 — Request Core (e2e)', () => {
     app = moduleRef.createNestApplication();
     await app.init();
     prisma = new PrismaClient();
+    queue = app.get(InlineQueueService);
   });
 
   afterAll(async () => {
+    await queue.waitForIdle();
     await prisma.$disconnect();
     await app.close();
   });
 
   beforeEach(async () => {
+    await queue.waitForIdle();
     await resetDatabase(prisma);
     fx = await seedFixtures(prisma);
   });
