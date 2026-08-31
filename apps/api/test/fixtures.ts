@@ -33,6 +33,7 @@ export async function resetDatabase(prisma: PrismaClient): Promise<void> {
     prisma.message.deleteMany(),
     prisma.file.deleteMany(),
     prisma.timeEntry.deleteMany(),
+    prisma.calendarEvent.deleteMany(),
     prisma.requestStatusHistory.deleteMany(),
     prisma.requestAssignment.deleteMany(),
     prisma.request.deleteMany(),
@@ -132,6 +133,10 @@ export async function seedFixtures(prisma: PrismaClient): Promise<Fixtures> {
   });
   await prisma.departmentMember.create({
     data: { departmentId: departmentA.id, userId: companyAMember2.id, canReceive: true },
+  });
+  // Viewer role: read-only member for visibility, never eligible to claim.
+  await prisma.departmentMember.create({
+    data: { departmentId: departmentA.id, userId: companyAViewer.id, canReceive: false },
   });
 
   return {

@@ -14,6 +14,7 @@ const TENANT_SCOPED_MODELS = new Set([
   'Notification',
   'ActivityLog',
   'Invitation',
+  'CalendarEvent',
 ]);
 
 // findUnique/findUniqueOrThrow are deliberately excluded: Prisma does not

@@ -1,4 +1,4 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, forwardRef, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
   NotificationType,
   Prisma,
@@ -7,11 +7,13 @@ import {
   RequestStatus,
   StatusHistoryType,
 } from '@prisma/client';
+import { ConfigService } from '@nestjs/config';
 import { UserRole } from '@erd-task/shared';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { buildPaginationMeta } from '../common/dto/pagination-query.dto';
 import { AuthenticatedUser } from '../common/types/authenticated-user';
 import { NotificationsService } from '../notifications/notifications.service';
+import { CalendarService } from '../calendar/calendar.service';
 import {
   assertValidProcessingStatusTransition,
   assertValidRequestStatusTransition,
@@ -46,7 +48,13 @@ export class RequestsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notificationsService: NotificationsService,
+    @Inject(forwardRef(() => CalendarService)) private readonly calendarService: CalendarService,
+    private readonly config: ConfigService,
   ) {}
+
+  private get calendarSyncEnabled(): boolean {
+    return this.config.get<string>('CALENDAR_SYNC_REQUEST_DUEDATE') !== 'false';
+  }
 
   async create(actor: AuthenticatedUser, dto: CreateRequestDto) {
     // Tenant scoping for this lookup comes from the Prisma middleware (a
@@ -60,7 +68,7 @@ export class RequestsService {
       throw new NotFoundException({ code: 'DEPARTMENT_NOT_FOUND', message: 'Department not found' });
     }
 
-    return this.prisma.request.create({
+    const created = await this.prisma.request.create({
       data: {
         companyId: department.companyId,
         departmentId: department.id,
@@ -72,6 +80,8 @@ export class RequestsService {
       },
       include: REQUEST_INCLUDE,
     });
+    if (this.calendarSyncEnabled) await this.calendarService.syncDeadlineEvent(created);
+    return created;
   }
 
   async findAll(actor: AuthenticatedUser, query: ListRequestsQueryDto) {
@@ -137,7 +147,7 @@ export class RequestsService {
       departmentId = department.id;
     }
 
-    return this.prisma.request.update({
+    const updated = await this.prisma.request.update({
       where: { id },
       data: {
         title: dto.title,
@@ -148,6 +158,8 @@ export class RequestsService {
       },
       include: REQUEST_INCLUDE,
     });
+    if (this.calendarSyncEnabled) await this.calendarService.syncDeadlineEvent(updated);
+    return updated;
   }
 
   async remove(actor: AuthenticatedUser, id: string) {

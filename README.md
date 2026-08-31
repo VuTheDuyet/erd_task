@@ -7,10 +7,11 @@ Modular monolith: `apps/api` (NestJS + Prisma + PostgreSQL), `apps/web` (Next.js
 [docs/AUTH_RBAC_TENANT_STRATEGY.md](docs/AUTH_RBAC_TENANT_STRATEGY.md) for the auth/tenant-isolation
 design implemented in `apps/api/src/common`.
 
-**Status: Phase 5 — Notification & Activity Log.** Auth, RBAC guards, tenant isolation,
+**Status: Phase 6 — Time Tracking & Calendar.** Auth, RBAC guards, tenant isolation,
 Company/Department/User CRUD, the full Request lifecycle, in-request messaging + file attachments,
-and now in-app + email notifications with an immutable activity log (both queue-backed) are
-implemented. Calendar/time tracking and dashboard UI are later phases.
+in-app + email notifications with an immutable activity log, and now time tracking, calendar
+events, a role-scoped dashboard, and basic reports are implemented. Frontend UI beyond the login
+stub is a later phase — everything in this repo past Phase 2's scaffold is API-only.
 
 ### Request lifecycle (Phase 3)
 
@@ -100,6 +101,54 @@ each mentioned user). Mentions are a structured `mentionedUserIds: string[]` fie
 - `smtp` — real `nodemailer` SMTP send, using `SMTP_HOST`/`SMTP_PORT`/`SMTP_USER`/`SMTP_PASS`/
   `EMAIL_FROM`. Not run against a live SMTP server here; covered by a unit test that mocks
   `nodemailer`.
+
+### Time tracking, calendar, dashboard & reports (Phase 6)
+
+**Time tracking**: `POST /requests/:requestId/time-entries/start` — only the request's current
+main assignee or an admin, and only while the request is `RECEIVED`/`IN_PROGRESS`/
+`WAITING_FOR_CLIENT`. The first start on a `RECEIVED` request auto-advances it to `IN_PROGRESS`
+(one `$transaction` covering the `TimeEntry` insert + the `Request`/history update, notification
+sent after commit — same pattern as the Phase 3 status transitions).
+`POST /time-entries/:id/stop` computes `durationSeconds` from real elapsed time. Only one active
+(`endedAt IS NULL`) `TRACKED` timer per user at a time — enforced in
+`TimeEntriesService`, not the misleading `@@unique([userId, startedAt])` the original brief
+suggested (that only blocks two entries starting at the exact same instant, not an actual
+overlapping range); the real check is a pure, unit-tested
+`apps/api/src/common/utils/time-range-overlap.util.ts`, shared with manual-entry overlap
+validation. `POST /requests/:requestId/time-entries` (body: `startedAt`, `endedAt`, optional
+`userId`/`description`/`isBillable`) creates a `MANUAL` entry — `SUPER_ADMIN`/`COMPANY_ADMIN`
+only (the brief's "Admin/Manager" maps to admin; there's no separate Manager role here).
+`GET /requests/:requestId/time-entries` is open to anyone who can see the request (including
+`VIEWER`); `GET /time-entries/me`, `PATCH /time-entries/:id` (description/billable only — times
+are never editable after creation), `DELETE /time-entries/:id` (owner or admin).
+
+**Calendar**: `POST /calendar` creates a personal (private) event by default; only
+`SUPER_ADMIN`/`COMPANY_ADMIN` can set `isPublic: true` (company-wide visibility) — a non-admin's
+request to do so is silently forced back to `false`, not rejected. `GET /calendar` is a
+month-view-shaped list (`?from`/`?to`, defaults to the current UTC month, capped at
+`CALENDAR_EVENT_MAX_DAYS`) returning the caller's own events plus every public one in their
+company. A request's `deadline` auto-syncs to a `DEADLINE`-type `CalendarEvent`
+(`CalendarService.syncDeadlineEvent`, called from `RequestsService.create()`/`update()`,
+gate-able via `CALENDAR_SYNC_REQUEST_DUEDATE`) — best-effort: a sync failure is logged, never
+allowed to break request creation/update, same posture as Phase 5's notifications.
+
+**Dashboard** (`GET /dashboard/{overview,requests,team,my-time,calendar,reports}`) — no
+`@Roles` restriction on the routes themselves; `overview`/`requests` return different shapes per
+role (global counts for `SUPER_ADMIN`, company counts for `COMPANY_ADMIN`, personal
+created/assigned/pending counts for everyone else) inside `DashboardService`, and `team` throws
+403 there for anyone below `COMPANY_ADMIN`. `overview`/`requests`/`team` are cached
+(`CACHE_DRIVER`, `DASHBOARD_CACHE_TTL_SECONDS`, default 60s) — same swappable-driver shape as
+storage/queue/email: `memory` (a real, TTL-respecting in-process cache, used by default here) or
+`redis` (real `ioredis`, mock-tested, not run live in this environment).
+
+**Reports** (`SUPER_ADMIN`/`COMPANY_ADMIN`-only except `time-tracking`, which any authenticated
+role can call for their own data): `GET /reports/time-tracking` (add `?csv=true` for a CSV
+download, gated by `REPORT_EXPORT_ENABLED`), `GET /reports/request-metrics` (created/completed
+counts + average completion time), `GET /reports/team-performance` (same, broken down by
+department). All three share one range validator (`REPORT_MAX_RANGE_DAYS`, default 30-day window)
+and `TimeEntriesService.summarize()` / the same completion-time math, rather than three
+near-duplicate aggregation implementations. `GET /dashboard/reports` is a fixed-default-range
+alias over the same `ReportsService`, not a second implementation.
 
 ## Requirements
 
@@ -193,6 +242,16 @@ by the e2e suite, which boots the real Nest app against `DATABASE_URL_TEST`:
   someone else's notification, an activity log entry recorded per mutating action, no route can
   update/delete a single log row, cross-tenant activity log isolation, and non-admins seeing only
   their own activity even when asking for someone else's.
+- `test/time-tracking-calendar.e2e-spec.ts` — Phase 6: start/stop a real timer (asserted
+  `durationSeconds` from real elapsed wall-clock time) with the request auto-advancing to
+  `IN_PROGRESS`, blocking a second concurrent timer (`409`), only the assignee/admin can
+  start/stop, manual entries admin-only with real overlap rejection (`409`) and range validation
+  (`400`), a `VIEWER` (added as a department member specifically so this case is meaningful) can
+  list a request's entries but can't write, private-vs-public calendar visibility (`404` for a
+  private event viewed by someone else), a non-admin can't self-promote an event to public, the
+  deadline → `CalendarEvent` auto-sync, cross-tenant calendar isolation, dashboard overview shape
+  differing by role, team stats `403` below `COMPANY_ADMIN`, and report totals matching real
+  logged entries.
 
 The e2e suite truncates and reseeds its own fixture data before every test, uses the `local`
 storage driver pointed at a dedicated `apps/api/storage-test/` directory (cleaned up after the
@@ -243,3 +302,21 @@ Run only one half with `npm run test:unit` or `npm run test:e2e` (both `--worksp
   by `DELETE /activity-logs/purge` (`SUPER_ADMIN`), but nothing calls it automatically — there's no
   scheduler infrastructure in the repo yet. Wire it to an external cron (or an OS-level scheduled
   task) hitting that endpoint if automatic purging is needed.
+- **`TIME_ENTRY_MIN_DURATION` is documented but not enforced.** The max-duration cap
+  (`TIME_ENTRY_MAX_DURATION`) is a real, tested check (`409`/`400` on the start/stop and manual-entry
+  paths); the minimum is in `.env` per the Phase 6 spec's config list but no rule currently rejects
+  a very short entry — add one in `TimeEntriesService` if that becomes a real requirement.
+- **`TimeEntry` has no `companyId` of its own.** Tenant scoping for a single entry goes through its
+  parent `Request` (same pattern as `Message`/`TimeEntry` before it); for the *company-wide*
+  aggregation in `ReportsService`/`DashboardService`, this means an explicit
+  `{ request: { companyId } }` relation filter is used instead of the Prisma tenant middleware
+  (which only auto-scopes models with a direct `companyId` column) — correct, but a manual check
+  to keep correct if that query shape changes.
+- **RedisCacheService is untested against a live server** in this environment (no local Redis) —
+  covered by a unit test that mocks `ioredis`, same as the other Redis-backed drivers. The `memory`
+  default is what every real dashboard request in this repo's test suite and manual smoke-testing
+  actually exercises.
+- **CSV export covers only the time-tracking report** (`GET /reports/time-tracking?csv=true`, gated
+  by `REPORT_EXPORT_ENABLED`) — the brief marked export as optional; request-metrics/team-performance
+  stay JSON-only since their shape (nested per-department breakdowns) doesn't flatten into a single
+  CSV as naturally.

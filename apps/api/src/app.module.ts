@@ -26,6 +26,11 @@ import { EmailModule } from './email/email.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { ActivityLogsModule } from './activity-logs/activity-logs.module';
 import { ActivityLogInterceptor } from './common/interceptors/activity-log.interceptor';
+import { CacheModule } from './cache/cache.module';
+import { TimeEntriesModule } from './time-entries/time-entries.module';
+import { CalendarModule } from './calendar/calendar.module';
+import { ReportsModule } from './reports/reports.module';
+import { DashboardModule } from './dashboard/dashboard.module';
 
 @Module({
   imports: [
@@ -60,6 +65,11 @@ import { ActivityLogInterceptor } from './common/interceptors/activity-log.inter
     EmailModule,
     NotificationsModule,
     ActivityLogsModule,
+    CacheModule,
+    TimeEntriesModule,
+    CalendarModule,
+    ReportsModule,
+    DashboardModule,
   ],
   providers: [
     { provide: APP_PIPE, useValue: new ValidationPipe({ whitelist: true, transform: true }) },

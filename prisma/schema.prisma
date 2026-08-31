@@ -56,6 +56,19 @@ enum MessageType {
   SYSTEM
 }
 
+enum TimeEntryType {
+  TRACKED
+  MANUAL
+  BREAK
+}
+
+enum CalendarEventType {
+  TASK
+  MEETING
+  REMINDER
+  DEADLINE
+}
+
 enum NotificationType {
   REQUEST_SUBMITTED
   REQUEST_ASSIGNED
@@ -89,8 +102,9 @@ model Company {
   requests      Request[]
   files         File[]
   invitations   Invitation[]
-  activityLogs  ActivityLog[]
-  notifications Notification[]
+  activityLogs   ActivityLog[]
+  notifications  Notification[]
+  calendarEvents CalendarEvent[]
 
   @@map("companies")
 }
@@ -128,6 +142,7 @@ model User {
   notifications         Notification[]
   activityLogs          ActivityLog[]
   timeEntries           TimeEntry[]
+  calendarEvents        CalendarEvent[]
   refreshTokens         RefreshToken[]
   passwordResetTokens   PasswordResetToken[]
   invitationsSent       Invitation[]           @relation("InvitationInviter")
@@ -207,11 +222,12 @@ model Request {
   department Department @relation(fields: [departmentId], references: [id])
   requester  User       @relation("RequestRequester", fields: [requesterId], references: [id])
 
-  assignments   RequestAssignment[]
-  statusHistory RequestStatusHistory[]
-  messages      Message[]
-  files         File[]
-  timeEntries   TimeEntry[]
+  assignments    RequestAssignment[]
+  statusHistory  RequestStatusHistory[]
+  messages       Message[]
+  files          File[]
+  timeEntries    TimeEntry[]
+  calendarEvents CalendarEvent[]
 
   @@index([companyId])
   @@index([departmentId])
@@ -391,20 +407,55 @@ model ActivityLog {
 // ─────────────────────────────────────────────────────────────
 
 model TimeEntry {
-  id              String    @id @default(uuid()) @db.Uuid
-  requestId       String    @map("request_id") @db.Uuid
-  userId          String    @map("user_id") @db.Uuid
-  startedAt       DateTime  @map("started_at")
-  endedAt         DateTime? @map("ended_at")
-  durationSeconds Int?      @map("duration_seconds")
-  createdAt       DateTime  @default(now()) @map("created_at")
+  id              String        @id @default(uuid()) @db.Uuid
+  requestId       String        @map("request_id") @db.Uuid
+  userId          String        @map("user_id") @db.Uuid
+  type            TimeEntryType @default(TRACKED)
+  startedAt       DateTime      @map("started_at")
+  endedAt         DateTime?     @map("ended_at")
+  durationSeconds Int?          @map("duration_seconds")
+  description     String?
+  isBillable      Boolean       @default(true) @map("is_billable")
+  createdAt       DateTime      @default(now()) @map("created_at")
+  updatedAt       DateTime      @updatedAt @map("updated_at")
 
   request Request @relation(fields: [requestId], references: [id])
   user    User    @relation(fields: [userId], references: [id])
 
   @@index([requestId])
   @@index([userId])
+  @@index([startedAt])
   @@map("time_entries")
+}
+
+model CalendarEvent {
+  id          String            @id @default(uuid()) @db.Uuid
+  companyId   String            @map("company_id") @db.Uuid
+  userId      String            @map("user_id") @db.Uuid
+  title       String
+  description String?
+  eventType   CalendarEventType @map("event_type")
+  startDate   DateTime          @map("start_date")
+  endDate     DateTime?         @map("end_date")
+  allDay      Boolean           @default(false) @map("all_day")
+  requestId   String?           @map("request_id") @db.Uuid
+  // false = visible only to its own user; true = visible to the whole
+  // company. Only SUPER_ADMIN/COMPANY_ADMIN may set this true — see
+  // CalendarService.
+  isPublic    Boolean           @default(false) @map("is_public")
+  createdAt   DateTime          @default(now()) @map("created_at")
+  updatedAt   DateTime          @updatedAt @map("updated_at")
+  deletedAt   DateTime?         @map("deleted_at")
+
+  company Company  @relation(fields: [companyId], references: [id])
+  user    User     @relation(fields: [userId], references: [id])
+  request Request? @relation(fields: [requestId], references: [id])
+
+  @@index([companyId])
+  @@index([userId])
+  @@index([startDate])
+  @@index([requestId])
+  @@map("calendar_events")
 }
 
 // ─────────────────────────────────────────────────────────────
